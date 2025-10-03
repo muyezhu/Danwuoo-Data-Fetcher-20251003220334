@@ -1,11 +1,11 @@
 """混合式儲存系統相關模組。"""
 
-from .storage_backend import (
+from .data_handler import (
     StorageBackend,
     DuckHot,
     TimescaleWarm,
     S3Cold,
-    HybridStorageManager,
+    DataHandler,
 )
 from .catalog import Catalog, CatalogEntry, send_slack_alert, check_drift
 from .migrations import init_duck, init_timescale, ensure_bucket
@@ -15,7 +15,7 @@ __all__ = [
     "DuckHot",
     "TimescaleWarm",
     "S3Cold",
-    "HybridStorageManager",
+    "DataHandler",
     "Catalog",
     "CatalogEntry",
     "send_slack_alert",

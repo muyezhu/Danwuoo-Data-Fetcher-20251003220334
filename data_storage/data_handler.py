@@ -5,6 +5,7 @@ import hashlib
 import os
 from collections import deque, defaultdict
 import json
+import re
 from typing import Any, cast, DefaultDict
 from datetime import datetime, timedelta
 
@@ -36,8 +37,8 @@ class StorageBackend(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def read(self, table: str) -> pd.DataFrame:
-        """根據表格名稱讀取資料。"""
+    def read(self, query: str) -> pd.DataFrame:
+        """根據查詢讀取資料。"""
         raise NotImplementedError
 
     @abstractmethod
@@ -64,11 +65,11 @@ class DuckHot(StorageBackend):
         self.con.unregister("tmp")
         self._tables.add(table)
 
-    def read(self, table: str) -> pd.DataFrame:
+    def read(self, query: str) -> pd.DataFrame:
         try:
-            return self.con.execute(f"SELECT * FROM {table}").fetchdf()
-        except duckdb.CatalogException as e:
-            raise KeyError(table) from e
+            return self.con.execute(query).fetchdf()
+        except duckdb.Error as e:
+            raise e
 
     def delete(self, table: str) -> None:
         self.con.execute(f"DROP TABLE IF EXISTS {table}")
@@ -131,16 +132,16 @@ class TimescaleWarm(StorageBackend):
             self.conn.unregister("tmp")
         self._tables.add(table)
 
-    def read(self, table: str) -> pd.DataFrame:
+    def read(self, query: str) -> pd.DataFrame:
         if self.use_pg:
             try:
-                return pd.read_sql(f'SELECT * FROM "{table}"', self.conn)
-            except Exception as e:  # psycopg throws errors for missing table
-                raise KeyError(table) from e
+                return pd.read_sql(query, self.conn)
+            except Exception as e:
+                raise e
         try:
-            return self.conn.execute(f"SELECT * FROM {table}").fetchdf()
-        except duckdb.CatalogException as e:
-            raise KeyError(table) from e
+            return self.conn.execute(query).fetchdf()
+        except duckdb.Error as e:
+            raise e
 
     def delete(self, table: str) -> None:
         if self.use_pg:
@@ -186,17 +187,32 @@ class S3Cold(StorageBackend):
             assert self._tables is not None
             self._tables[table] = df.copy()
 
-    def read(self, table: str) -> pd.DataFrame:
+    def read(self, query: str) -> pd.DataFrame:
+        match = re.search(r'FROM\s+("?)([\w\d_]+)\1', query, re.IGNORECASE)
+        if not match:
+            raise ValueError(
+                f"Could not parse table name from query for S3Cold tier: {query}"
+            )
+        table = match.group(2)
+
         if self.s3:
             try:
                 obj = self.s3.get_object(Bucket=self.bucket, Key=self._key(table))
-                return pd.read_parquet(io.BytesIO(obj["Body"].read()))
+                df = pd.read_parquet(io.BytesIO(obj["Body"].read()))
             except Exception as e:
                 raise KeyError(table) from e
-        assert self._tables is not None
-        if table not in self._tables:
-            raise KeyError(table)
-        return self._tables[table]
+        else:
+            assert self._tables is not None
+            if table not in self._tables:
+                raise KeyError(table)
+            df = self._tables[table]
+
+        # Use an in-memory DuckDB instance to query the DataFrame
+        con = duckdb.connect()
+        con.register(table, df)
+        result = con.execute(query).fetchdf()
+        con.close()
+        return result
 
     def delete(self, table: str) -> None:
         if self.s3:
@@ -206,7 +222,7 @@ class S3Cold(StorageBackend):
             self._tables.pop(table, None)
 
 
-class HybridStorageManager(StorageBackend):
+class DataHandler(StorageBackend):
     """管理多層級儲存的介面。"""
 
     def __init__(
@@ -361,21 +377,85 @@ class HybridStorageManager(StorageBackend):
 
         self._check_capacity()
 
+    def stage(self, df: pd.DataFrame, stage_name: str) -> None:
+        """
+        Saves a DataFrame to a staging area in the cold storage tier as a Parquet file.
+
+        Args:
+            df: The pandas DataFrame to save.
+            stage_name: The name for the staged file (without extension).
+        """
+        staged_table_name = f"stage_{stage_name}"
+        self.cold_store.write(df, staged_table_name)
+
+        # Also log this action to the catalog for tracking.
+        schema_hash = hashlib.sha256(str(df.dtypes.to_dict()).encode()).hexdigest()
+        location = cast(S3Cold, self.cold_store)._key(staged_table_name)
+
+        self.catalog.upsert(
+            CatalogEntry(
+                table_name=staged_table_name,
+                version=0,
+                tier="cold",
+                location=location,
+                schema_hash=schema_hash,
+                row_count=len(df),
+                partition_keys=json.dumps({}),
+                lineage="stage",
+            )
+        )
+
+    def _get_table_from_query(self, query: str) -> str:
+        # Simple regex to find table name after FROM or JOIN
+        match = re.search(r'FROM\s+("?)([\w\d_]+)\1', query, re.IGNORECASE)
+        if match:
+            return match.group(2)
+
+        match = re.search(r'JOIN\s+("?)([\w\d_]+)\1', query, re.IGNORECASE)
+        if match:
+            return match.group(2)
+
+        raise ValueError(f"Could not parse table name from query: {query}")
+
     def read(
-        self, table: str, *, tiers: list[str] | None = None
+        self, query: str, *, tiers: list[str] | None = None, auto_promote: bool = True
     ) -> pd.DataFrame:
         tiers = tiers or self.tier_order
+        table_name = self._get_table_from_query(query)
+
+        last_exception = None
         for tier in tiers:
             backend = self._backend_for(tier)
             try:
-                result = backend.read(table)
+                result = backend.read(query)
                 STORAGE_READ_COUNTER.labels(tier=tier).inc()
                 update_tier_hit_rate()
-                self._record_access(table)
+                self._record_access(table_name)
+
+                # Auto-promotion logic
+                if auto_promote:
+                    if tier == "cold":
+                        self.migrate(table_name, "cold", "warm")
+                    elif tier == "warm":
+                        self.migrate(table_name, "warm", "hot")
+
                 return result
-            except KeyError:
-                continue
-        raise KeyError(table)
+            except Exception as e:
+                # If the error indicates the table was not found, try the next tier.
+                # Otherwise, it's a real error (like bad SQL syntax) and we should stop.
+                err_str = str(e).lower()
+                if "not found" in err_str or "no such table" in err_str or isinstance(e, KeyError):
+                    last_exception = e
+                    continue  # Try next tier
+                else:
+                    # It's a different error, re-raise it.
+                    raise e
+
+        # If we went through all tiers and didn't find it
+        raise KeyError(
+            f"Table '{table_name}' not found in any of the specified tiers: {tiers}"
+        ) from last_exception
+
 
     def delete(self, table: str) -> None:
         for backend in (self.hot_store, self.warm_store, self.cold_store):
@@ -385,7 +465,7 @@ class HybridStorageManager(StorageBackend):
         start_time = perf_counter()
         src = self._backend_for(src_tier)
         dst = self._backend_for(dst_tier)
-        df = src.read(table)
+        df = src.read(f'SELECT * FROM "{table}"')
         STORAGE_READ_COUNTER.labels(tier=src_tier).inc()
         update_tier_hit_rate()
         dst.write(df, table)
