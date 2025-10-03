@@ -1,0 +1,222 @@
+# Enhanced Multi-tier Storage Configuration
+# For Backtest Data Module Phase 0
+
+# Tier hierarchy (order matters for fallback)
+tier_order:
+  - hot      # In-memory/fast SSD - most frequently accessed
+  - warm     # SSD/Database - moderate access frequency  
+  - cold     # Object storage/Archive - rarely accessed
+
+# Storage backends
+backends:
+  hot:
+    type: duckdb
+    path: ":memory:"  # Use file path for persistence
+    # path: "/data/hot/duck.db"
+    
+  warm:
+    type: timescaledb
+    # PostgreSQL/TimescaleDB connection
+    dsn: ""  # e.g., "postgresql://user:pass@localhost:5432/backtest"
+    # Fallback to DuckDB if DSN not provided
+    fallback_path: "/data/warm/duck.db"
+    
+  cold:
+    type: s3
+    bucket: ""  # e.g., "my-backtest-data"
+    prefix: "cold/"
+    # If bucket not specified, uses local filesystem
+    local_path: "/data/cold/"
+
+# Capacity limits (number of tables per tier)
+capacity:
+  hot: 10      # Keep only most active tables in memory
+  warm: 50     # Moderate capacity for warm tier
+  cold: null   # Unlimited capacity for cold storage
+
+# Auto-migration policies
+migration:
+  # Automatic promotion when accessing cold data
+  auto_promote: true
+  
+  # Promotion rules (cold -> warm -> hot)
+  promotion_policy:
+    cold_to_warm:
+      min_accesses_7d: 5      # Promote if accessed 5+ times in 7 days
+      min_accesses_24h: 3     # Or 3+ times in 24 hours
+    warm_to_hot:
+      min_accesses_7d: 50     # Promote if accessed 50+ times in 7 days
+      min_accesses_24h: 20    # Or 20+ times in 24 hours
+  
+  # Demotion rules (hot -> warm -> cold)
+  demotion_policy:
+    hot_to_warm:
+      max_age_days: 7         # Demote if not accessed for 7 days
+      usage_threshold: 0.8    # Only when hot tier is 80% full
+    warm_to_cold:
+      max_age_days: 30        # Demote if not accessed for 30 days
+      usage_threshold: 0.8    # Only when warm tier is 80% full
+
+# Data characteristics per tier
+tier_characteristics:
+  hot:
+    # Tick-level data for active trading
+    data_types:
+      - ticks
+      - order_book_snapshots
+      - real_time_signals
+    max_data_age_days: 7
+    typical_query_pattern: "point lookups, small ranges"
+    
+  warm:
+    # Bar data and recent history
+    data_types:
+      - ohlcv_bars
+      - aggregated_metrics
+      - recent_features
+    max_data_age_days: 90
+    typical_query_pattern: "range scans, aggregations"
+    
+  cold:
+    # Historical data for backtesting
+    data_types:
+      - historical_prices
+      - archived_features
+      - backtest_results
+    max_data_age_days: null  # No limit
+    typical_query_pattern: "bulk loads, full table scans"
+
+# Staging configuration for pipeline rollback
+staging:
+  enabled: true
+  directory: "/data/staging"
+  retention_days: 7           # Auto-cleanup after 7 days
+  compression: snappy         # Parquet compression
+  
+  # Automatic staging points
+  auto_stage:
+    - after_ingestion        # Stage raw data
+    - after_cleaning         # Stage cleaned data
+    - after_features         # Stage engineered features
+    - before_backtest        # Stage final dataset
+
+# Multi-asset support
+multi_asset:
+  # Partitioning strategy
+  partition_by:
+    - symbol
+    - date
+  
+  # Parallel processing
+  max_parallel_symbols: 10
+  
+  # Asset groups for batch processing
+  asset_groups:
+    crypto:
+      - BTC
+      - ETH
+      - BNB
+    forex:
+      - EURUSD
+      - GBPUSD
+      - USDJPY
+    stocks:
+      - AAPL
+      - GOOGL
+      - MSFT
+
+# Query optimization
+query:
+  # Cache frequently used queries
+  cache_enabled: true
+  cache_ttl_seconds: 300
+  
+  # Query routing hints
+  routing_hints:
+    # Route pattern to specific tier
+    patterns:
+      - pattern: ".*WHERE date >= CURRENT_DATE.*"
+        preferred_tier: hot
+      - pattern: ".*WHERE date < CURRENT_DATE - 7.*"
+        preferred_tier: warm
+      - pattern: ".*historical.*"
+        preferred_tier: cold
+
+# Monitoring and metrics
+monitoring:
+  # Metrics collection
+  metrics_enabled: true
+  metrics_port: 9090
+  
+  # Alerting thresholds
+  alerts:
+    tier_usage_critical: 0.95    # Alert when tier 95% full
+    tier_usage_warning: 0.80     # Warn when tier 80% full
+    migration_latency_ms: 5000   # Alert if migration takes > 5s
+    
+  # Hit rate tracking
+  track_hit_rates: true
+  hit_rate_window_days: 7
+
+# Data quality and validation
+validation:
+  # Schema validation
+  enforce_schema: true
+  allow_schema_evolution: true
+  
+  # Data quality checks
+  quality_checks:
+    - check_nulls
+    - check_duplicates
+    - check_ranges
+    - check_timestamps
+  
+  # Integrity checks during migration
+  migration_validation:
+    check_row_count: true
+    check_schema: true
+    check_sample_data: true
+    sample_size: 1000
+
+# Performance tuning
+performance:
+  # Batch sizes for operations
+  batch_size:
+    read: 100000
+    write: 50000
+    migrate: 100000
+  
+  # Connection pooling
+  connection_pool:
+    min_connections: 2
+    max_connections: 10
+    
+  # Compression settings
+  compression:
+    hot: none          # No compression for speed
+    warm: snappy       # Fast compression
+    cold: gzip         # High compression for storage
+
+# Scheduling
+scheduling:
+  # Automatic tier optimization
+  optimization_schedule: "0 2 * * *"  # Daily at 2 AM
+  
+  # Hit stats computation
+  hit_stats_schedule: "0 1 * * *"     # Daily at 1 AM
+  
+  # Staging cleanup
+  staging_cleanup_schedule: "0 3 * * 0"  # Weekly on Sunday at 3 AM
+
+# Logging
+logging:
+  level: INFO
+  file: "/var/log/data_handler.log"
+  max_size_mb: 100
+  backup_count: 5
+  
+  # Detailed logging for specific operations
+  verbose_operations:
+    - migrations
+    - schema_changes
+    - optimization
