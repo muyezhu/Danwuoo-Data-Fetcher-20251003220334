@@ -1,0 +1,38 @@
+{
+  "performance_metrics": {
+    "total_return": -1.3575069408355844e-05,
+    "annualized_return": -1.3575069408355844e-05,
+    "volatility": 0.00020831646961393395,
+    "sharpe_ratio": -192.08060475311493,
+    "sortino_ratio": -192.08060475311493,
+    "max_drawdown": -0.0002175756183983349,
+    "max_drawdown_duration": 121,
+    "var_95": -2.207201457027604e-05,
+    "var_99": -3.187501462249526e-05,
+    "cvar_95": -2.886207545013567e-05,
+    "cvar_99": -4.024371222334701e-05,
+    "win_rate": 0.0,
+    "profit_factor": Infinity,
+    "num_trades": 5,
+    "best_trade": 0,
+    "worst_trade": 0,
+    "avg_trade": 0.0,
+    "calmar_ratio": -0.06239242019987169,
+    "omega_ratio": 0.9853903889997498
+  },
+  "pnl": 25.00518037057398,
+  "num_fills": 5,
+  "nav_series_length": 253,
+  "first_nav": {
+    "timestamp": "2023-01-01 00:00:00",
+    "nav": 100000.0,
+    "cash": 100000.0,
+    "positions_value": 0.0
+  },
+  "last_nav": {
+    "timestamp": "2023-09-09 00:00:00",
+    "nav": 99998.64249305916,
+    "cash": 99894.40010026803,
+    "positions_value": 104.24239279113442
+  }
+}
