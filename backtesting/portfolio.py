@@ -34,6 +34,7 @@ class Position:
 
 class Portfolio:
     def __init__(self, initial_cash: float = 100000.0):
+        self.initial_cash = initial_cash
         self.cash = initial_cash
         self.positions: Dict[str, Position] = {}
         self.fills: List[Dict] = []
@@ -60,3 +61,10 @@ class Portfolio:
             for asset, position in self.positions.items()
         )
         return realized_pnl + unrealized_pnl
+
+    def get_total_value(self, market_data: Dict[str, float]) -> float:
+        market_value = sum(
+            position.market_value(market_data[asset])
+            for asset, position in self.positions.items()
+        )
+        return self.cash + market_value

@@ -1,0 +1,19 @@
+{
+    "pnl": 70.74911291958978,
+    "fills": [
+        {
+            "asset": "AAPL",
+            "quantity": 1,
+            "price": 130.25088708041022,
+            "commission": 0.13025088708041022
+        }
+    ],
+    "performance": {
+        "total_return": 0.0007061886203250101,
+        "sharpe_ratio": 1.7867982236275881,
+        "sortino_ratio": 1.0866687434171254,
+        "max_drawdown": -21.0,
+        "max_drawdown_pct": -0.0002099672055118576,
+        "var_95": -0.0002098643882092577
+    }
+}
